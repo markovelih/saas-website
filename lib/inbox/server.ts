@@ -7,6 +7,7 @@ import {cleanMailHtml,mailBody} from './html'
 import {headerValue,threadMetadata,withThreadIds} from './threading'
 import {readHeaderRows,saveHeaderRow,ensureThreadStates} from './thread-store'
 import {readContactStates} from './contacts'
+import {verifiedAttachmentUrl} from './attachment-file'
 import {isPreviewImage,isSupportSnapshot,mailbox,mergeEmails,messageKey,type InboxAttachment,type InboxCursor,type InboxEmail,type InboxPage,type MailDirection} from './types'
 const uuid=z.string().uuid()
 const cursorSchema=z.object({received:uuid.optional(),sent:uuid.optional(),receivedDone:z.boolean().optional(),sentDone:z.boolean().optional(),archiveOffset:z.number().int().min(0).max(100000).optional(),archiveDone:z.boolean().optional()})
@@ -31,7 +32,6 @@ function publicEmail(v:ProviderEmail,direction:MailDirection,detail=false,header
   reply_to:v.reply_to||[],message_id:v.message_id||headerValue(v.headers,'message-id'),references:headerValue(v.headers,'references'),in_reply_to:headerValue(v.headers,'in-reply-to'),headers_checked:headersChecked||undefined,authentication:v.authentication,status:direction==='inbound'?'received':v.last_event||'sent'}
 }
 function supportedEmail(v:ProviderEmail,direction:MailDirection,account:MailAccount='support'){return direction==='inbound'?supportRecipient(v,account):mailbox(v.from)===mailAccounts[account].address}
-function verifiedAttachmentUrl(value:string,direction:MailDirection){const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password||url.hostname!==(direction==='inbound'?'inbound':'outbound')+'-cdn.resend.com')throw Error('Attachment link could not be verified.');return url.toString()}
 async function provider(path:string,direction:MailDirection='inbound'){
  const key=process.env.RESEND_INBOUND_API_KEY||(direction==='outbound'?process.env.RESEND_API_KEY:undefined)
  if(!key)throw Error('Inbox is not connected yet.')
@@ -166,15 +166,13 @@ export async function attachmentDetails(emailId:string,attachmentId:string,direc
  const saved=await findArchivedMail(supabase,user.id,emailId,direction,account)
  if(saved&&isSupportSnapshot(saved.snapshot)){
   const file=saved.snapshot.files.find(a=>a.id===attachmentId)
-  if(!file)throw Error('Attachment not found.')
-  return {...file,bytes:await archivedFileBytes(supabase,file)}
+  if(file){try{return {...file,bytes:await archivedFileBytes(supabase,file)}}catch{/* Recover the original from Resend if a private copy is unavailable. */}}
  }
  const result=await provider('/'+emailId,direction)
  if(!supportedEmail(result,direction,account))throw Error('This email is not in the support inbox.')
- // Fetch the attachment list rather than depending on sparse email metadata.
- const files=await attachmentList(emailId,direction),file=files.find(a=>a.id===attachmentId)
- if(!file)throw Error('Attachment not found.')
- const detail=file.download_url?file:await provider('/'+emailId+'/attachments/'+attachmentId,direction)
- return {...file,url:verifiedAttachmentUrl(detail.download_url,direction)}
+ // Request a fresh signed URL for this attachment; links expire after one hour.
+ const file=await provider('/'+emailId+'/attachments/'+attachmentId,direction)
+ if(file.id!==attachmentId)throw Error('Attachment not found.')
+ return {id:file.id,filename:file.filename||'attachment',content_type:file.content_type||'application/octet-stream',size:file.size||0,url:verifiedAttachmentUrl(file.download_url,direction)}
 }
 export async function attachmentLink(emailId:string,attachmentId:string){const detail=await attachmentDetails(emailId,attachmentId);if('url' in detail)return detail.url;throw Error('This attachment is stored privately.')}

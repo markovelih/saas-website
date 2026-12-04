@@ -231,6 +231,8 @@ Object.assign(ukrainian,{
  'Saved mail could not be loaded. Please retry.':'Не вдалося завантажити збережену переписку. Спробуй ще раз.',
  'The message could not be archived. Refresh to retry.':'Не вдалося зберегти лист і вкладення в архіві. Онови пошту, щоб повторити.',
  'Private mail storage could not be created.':'Не вдалося підготувати приватне сховище пошти.',
+ 'Downloading…':'Завантажую…',
+ 'Attachment could not be downloaded. Refresh the inbox and try again.':'Не вдалося скачати вкладення. Онови пошту та спробуй ще раз.',
  'Mail attachments require private storage.':'Для вкладень потрібне приватне сховище.',
  'Mail attachments could not be saved. Please retry.':'Не вдалося зберегти вкладення. Спробуй ще раз.',
  'This attachment is too large to archive.':'Це вкладення завелике для збереження.',
