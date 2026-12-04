@@ -1,20 +1,34 @@
 import {attachmentDetails} from '@/lib/inbox/server'
 import {isPreviewImage} from '@/lib/inbox/types'
+import {attachmentMime,attachmentDisposition,attachmentRange} from '@/lib/inbox/attachment-file'
+
+export const maxDuration=30
+const privateHeaders={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin'}
 
 export async function GET(request:Request,{params}:{params:Promise<{id:string;attachmentId:string}>}){
  try{
   const direction=new URL(request.url).searchParams.get('direction')==='outbound'?'outbound':'inbound'
   const {id,attachmentId}=await params,attachment=await attachmentDetails(id,attachmentId,direction,new URL(request.url).searchParams.get('account'))
   const preview=new URL(request.url).searchParams.get('preview')==='1'
-  const inline=preview&&(isPreviewImage(attachment.content_type)||attachment.content_type==='application/pdf')
-  const response='bytes' in attachment?new Response(new Uint8Array(attachment.bytes)):await fetch(attachment.url,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)})
-  if(!response.ok||!response.body)throw new Error('Attachment is unavailable.')
-  const filename=encodeURIComponent((attachment.filename||'attachment').replace(/[\x00-\x1f\x7f/\\]/g,'_')).replace(/['()*]/g,char=>'%'+char.charCodeAt(0).toString(16).toUpperCase())
-  return new Response(response.body,{headers:{
-   'Content-Type':inline?attachment.content_type:'application/octet-stream',
-   'Content-Disposition':`${inline?'inline':'attachment'}; filename="attachment"; filename*=UTF-8''${filename}`,
-   'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
-   'Content-Security-Policy':"sandbox; default-src 'none'; frame-ancestors 'self'",'X-Frame-Options':'SAMEORIGIN',
-  }})
- }catch{return new Response('Attachment is unavailable.',{status:403,headers:{'Cache-Control':'private, no-store'}})}
+  const mime=attachmentMime(attachment),inline=preview&&(isPreviewImage(mime)||mime==='application/pdf')
+  const headers=new Headers({...privateHeaders,'Content-Type':mime,'Content-Disposition':attachmentDisposition(attachment.filename,inline),
+   'Content-Security-Policy':`${inline&&mime==='application/pdf'?'':'sandbox; '}default-src 'none'; frame-ancestors 'self'`,'X-Frame-Options':'SAMEORIGIN'})
+  const range=request.headers.get('range')
+  if('bytes' in attachment){
+   const bytes=new Uint8Array(attachment.bytes),part=attachmentRange(range,bytes.byteLength)
+   headers.set('Accept-Ranges','bytes')
+   if(part===false){headers.set('Content-Range',`bytes */${bytes.byteLength}`);return new Response(null,{status:416,headers})}
+   const body=part?bytes.slice(part.start,part.end+1):bytes
+   headers.set('Content-Length',String(body.byteLength))
+   if(part)headers.set('Content-Range',`bytes ${part.start}-${part.end}/${bytes.byteLength}`)
+   return new Response(body,{status:part?206:200,headers})
+  }
+  if(range&&!/^bytes=(\d*)-(\d*)$/i.test(range))return new Response(null,{status:416,headers:privateHeaders})
+  const response=await fetch(attachment.url,{headers:{'Accept-Encoding':'identity',...(range?{Range:range}:{})},cache:'no-store',redirect:'error',signal:AbortSignal.any([request.signal,AbortSignal.timeout(20000)])})
+  if(response.status===416)return new Response(null,{status:416,headers:{...privateHeaders,...(response.headers.get('content-range')?{'Content-Range':response.headers.get('content-range')!}:{})}})
+  if(!response.ok||!response.body||![200,206].includes(response.status))throw new Error('Attachment is unavailable.')
+  for(const key of ['Content-Length','Content-Range','Accept-Ranges']){const value=response.headers.get(key);if(value&&!(key==='Content-Length'&&response.headers.get('content-encoding')&&response.headers.get('content-encoding')!=='identity'))headers.set(key,value)}
+  if(Number(headers.get('Content-Length'))>40*1024*1024){await response.body.cancel();throw Error('Attachment is too large.')}
+  return new Response(response.body,{status:response.status,headers})
+ }catch{return new Response('Attachment could not be opened. Refresh the inbox and try again.',{status:403,headers:{...privateHeaders,'Content-Type':'text/plain; charset=utf-8'}})}
 }
